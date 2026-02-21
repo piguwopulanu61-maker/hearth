@@ -1,0 +1,60 @@
+name: claude_chat_app
+description: "A beautiful chat app for Claude AI"
+publish_to: 'none'
+version: 2.0.0+21
+
+environment:
+  sdk: ^3.6.1
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  # HTTP client for API calls
+  http: ^1.2.0
+  # Local database for chat history
+  hive: ^2.2.3
+  hive_flutter: ^1.1.0
+  # State management
+  provider: ^6.1.1
+  # Secure storage for API key
+  flutter_secure_storage: ^9.0.0
+  # Markdown rendering for Claude responses
+  flutter_markdown: ^0.6.18
+  # UUID for message IDs
+  uuid: ^4.2.2
+  # Share functionality
+  share_plus: ^7.2.1
+  # File picker for import/export
+  file_picker: ^6.1.1
+  # Path provider for file access
+  path_provider: ^2.1.1
+  # Image picker for avatar upload
+  image_picker: ^1.0.7
+  # MIME type detection
+  mime: ^1.0.5
+  flutter_markdown_latex: ^0.3.3
+  flutter_math_fork: 0.7.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+  # Hive code generator
+  hive_generator: ^2.0.1
+  build_runner: ^2.4.7
+  flutter_launcher_icons: ^0.13.1
+
+dependency_overrides:
+  flutter_math_fork: 0.7.3
+
+flutter_icons:
+  android: "ic_launcher"
+  ios: true
+  image_path: "assets/app_icon.png"
+  min_sdk_android: 21 # android min sdk min:16, default 21
+  adaptive_icon_background: "#FF8C00"
+  adaptive_icon_foreground: "assets/app_icon.png"
+
+flutter:
+  uses-material-design: true
