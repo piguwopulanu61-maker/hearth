@@ -7,6 +7,7 @@ class Message {
   final List<String> attachmentPaths;
   final List<Map<String, dynamic>>? toolCalls;
   final List<Map<String, dynamic>>? toolResults;
+  final String? parentId; // ID of the message this message replies to
 
   Message({
     required this.id,
@@ -17,6 +18,7 @@ class Message {
     this.attachmentPaths = const [],
     this.toolCalls,
     this.toolResults,
+    this.parentId,
   });
 
   Message copyWith({
@@ -28,6 +30,7 @@ class Message {
     List<String>? attachmentPaths,
     List<Map<String, dynamic>>? toolCalls,
     List<Map<String, dynamic>>? toolResults,
+    String? parentId,
   }) {
     return Message(
       id: id ?? this.id,
@@ -38,6 +41,7 @@ class Message {
       attachmentPaths: attachmentPaths ?? this.attachmentPaths,
       toolCalls: toolCalls ?? this.toolCalls,
       toolResults: toolResults ?? this.toolResults,
+      parentId: parentId ?? this.parentId,
     );
   }
 
@@ -50,18 +54,48 @@ class Message {
     'attachmentPaths': attachmentPaths,
     'toolCalls': toolCalls,
     'toolResults': toolResults,
+    'parentId': parentId,
   };
 
-  factory Message.fromJson(Map<String, dynamic> json) => Message(
-    id: json['id'] as String,
-    content: json['content'] as String,
-    isUser: json['isUser'] as bool,
-    timestamp: DateTime.parse(json['timestamp'] as String),
-    thinking: json['thinking'] as String?,
-    attachmentPaths: (json['attachmentPaths'] as List<dynamic>?)?.map((e) => e as String).toList() ?? [],
-    toolCalls: json['toolCalls'] != null ? List<Map<String, dynamic>>.from(json['toolCalls']) : null,
-    toolResults: json['toolResults'] != null ? List<Map<String, dynamic>>.from(json['toolResults']) : null,
-  );
+  factory Message.fromJson(Map<String, dynamic> json) {
+    // Flexible isUser detection: support both 'isUser' boolean and 'role' string
+    bool isUser;
+    if (json.containsKey('isUser')) {
+      isUser = json['isUser'] == true || json['isUser'] == 'true';
+    } else if (json.containsKey('role')) {
+      isUser = json['role'] == 'user';
+    } else {
+      isUser = false;
+    }
+
+    // Flexible content: support 'content' (string or list) 
+    String content;
+    if (json['content'] is String) {
+      content = json['content'] as String;
+    } else if (json['content'] is List) {
+      // Some formats store content as [{type: "text", text: "..."}]
+      content = (json['content'] as List)
+          .where((c) => c is Map && c['type'] == 'text')
+          .map((c) => c['text']?.toString() ?? '')
+          .join('\n');
+    } else {
+      content = json['content']?.toString() ?? '';
+    }
+
+    return Message(
+      id: json['id']?.toString() ?? DateTime.now().millisecondsSinceEpoch.toString(),
+      content: content,
+      isUser: isUser,
+      timestamp: json['timestamp'] != null 
+          ? (DateTime.tryParse(json['timestamp'].toString()) ?? DateTime.now())
+          : DateTime.now(),
+      thinking: json['thinking']?.toString(),
+      attachmentPaths: (json['attachmentPaths'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? [],
+      toolCalls: json['toolCalls'] != null ? List<Map<String, dynamic>>.from(json['toolCalls']) : null,
+      toolResults: json['toolResults'] != null ? List<Map<String, dynamic>>.from(json['toolResults']) : null,
+      parentId: json['parentId']?.toString(),
+    );
+  }
 
   String get formattedTimestamp {
     final year = timestamp.year;

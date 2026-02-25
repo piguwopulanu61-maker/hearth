@@ -17,6 +17,10 @@ class MessageBubble extends StatelessWidget {
   final VoidCallback? onDelete;
   final VoidCallback? onRegenerate;
   final Function(String)? onEdit;
+  final int childCount;
+  final int currentSiblingIndex;
+  final VoidCallback? onSwipeLeft;
+  final VoidCallback? onSwipeRight;
 
   const MessageBubble({
     super.key,
@@ -27,6 +31,10 @@ class MessageBubble extends StatelessWidget {
     this.onDelete,
     this.onRegenerate,
     this.onEdit,
+    this.childCount = 1,
+    this.currentSiblingIndex = 0,
+    this.onSwipeLeft,
+    this.onSwipeRight,
   });
 
   @override
@@ -36,6 +44,9 @@ class MessageBubble extends StatelessWidget {
     final hideUserProfile = themeNotifier.hideUserProfile;
     final userMessageRightAlign = themeNotifier.userMessageRightAlign;
     
+    final bool aiLikeUser = !isUser && themeNotifier.aiBubbleLikeUser;
+    final bool styledLikeUser = isUser || aiLikeUser;
+
     final alignLeft = !isUser || !userMessageRightAlign;
 
     return Padding(
@@ -48,7 +59,7 @@ class MessageBubble extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (alignLeft) ...[
-                if (!isUser) ...[
+                if (!isUser && !hideUserProfile) ...[
                   _buildAvatar(context, false),
                   const SizedBox(width: 12),
                 ] else if (!hideUserProfile) ...[
@@ -63,18 +74,40 @@ class MessageBubble extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: alignLeft ? CrossAxisAlignment.start : CrossAxisAlignment.end,
                   children: [
-                    if (isUser && !hideUserProfile)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 6, left: 4, right: 4),
-                        child: Text(
-                          context.read<StorageService>().getUserDisplayName(),
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: Colors.grey[600],
-                            fontWeight: FontWeight.w600,
+                    if (context.read<StorageService>().getShowSenderNameInBubble()) ...[
+                      if (isUser)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6, left: 4, right: 4),
+                          child: Text(
+                            context.read<StorageService>().getUserDisplayName(),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.grey[600],
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
-                      ),
+                        )
+                      else if (!isUser)
+                        Builder(builder: (context) {
+                          final storage = context.read<StorageService>();
+                          String senderName = storage.getModelDisplayName();
+                          final activeChar = storage.getActiveCharacter();
+                          if (activeChar != null) {
+                            senderName = activeChar.name;
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 6, left: 4, right: 4),
+                            child: Text(
+                              senderName,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: Colors.grey[600],
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          );
+                        }),
+                    ],
                     
                     // Attachments Display
                     if (message.attachmentPaths.isNotEmpty)
@@ -91,20 +124,20 @@ class MessageBubble extends StatelessWidget {
                     // Message Content
                     Container(
                       constraints: BoxConstraints(
-                        maxWidth: MediaQuery.of(context).size.width * (isUser ? 0.8 : 1.0),
+                        maxWidth: MediaQuery.of(context).size.width * (styledLikeUser ? 0.8 : 1.0),
                       ),
                       decoration: BoxDecoration(
-                        color: isUser 
+                        color: styledLikeUser 
                             ? const Color(0xFFEFEFE9) 
                             : Colors.transparent, 
                         borderRadius: BorderRadius.circular(20),
-                        border: isUser 
+                        border: styledLikeUser 
                             ? Border.all(color: Colors.black.withValues(alpha: 0.05))
                             : null,
                       ),
                       padding: EdgeInsets.symmetric(
-                        horizontal: isUser ? 16 : 0, 
-                        vertical: isUser ? 12 : 8
+                        horizontal: styledLikeUser ? 16 : 0, 
+                        vertical: styledLikeUser ? 12 : 8
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -116,20 +149,21 @@ class MessageBubble extends StatelessWidget {
                             _ToolCallBlock(toolCalls: message.toolCalls!),
 
                           if (message.content.isNotEmpty)
-                            MarkdownBody(
-                              data: message.content,
-                              selectable: true,
-                              extensionSet: md.ExtensionSet(
-                                [
-                                  ...md.ExtensionSet.gitHubFlavored.blockSyntaxes,
-                                  LatexBlockSyntax(),
-                                ],
-                                [
-                                  ...md.ExtensionSet.gitHubFlavored.inlineSyntaxes,
-                                  md.EmojiSyntax(),
-                                  LatexInlineSyntax(),
-                                ],
-                              ),
+                              MarkdownBody(
+                                data: message.content,
+                                selectable: true,
+                                softLineBreak: true, // Enables single newline rendering
+                                extensionSet: md.ExtensionSet(
+                                  [
+                                    ...md.ExtensionSet.gitHubFlavored.blockSyntaxes,
+                                    LatexBlockSyntax(),
+                                  ],
+                                  [
+                                    ...md.ExtensionSet.gitHubFlavored.inlineSyntaxes,
+                                    md.EmojiSyntax(),
+                                    LatexInlineSyntax(),
+                                  ],
+                                ),
                               styleSheet: MarkdownStyleSheet(
                                 p: const TextStyle(
                                   fontSize: 16,
@@ -142,7 +176,7 @@ class MessageBubble extends StatelessWidget {
                                   fontSize: 14,
                                 ),
                                 codeblockDecoration: BoxDecoration(
-                                  color: isUser 
+                                  color: styledLikeUser 
                                       ? Colors.black.withValues(alpha: 0.2)
                                       : const Color(0xFFF8F9FA),
                                   borderRadius: BorderRadius.circular(8),
@@ -171,7 +205,7 @@ class MessageBubble extends StatelessWidget {
                                 ),
                               ),
                               builders: {
-                                'code': CodeBlockBuilder(context, isUser),
+                                'code': CodeBlockBuilder(context, styledLikeUser),
                                 'latex': LatexElementBuilder(
                                   textStyle: const TextStyle(
                                     color: Color(0xFF1A1A1A),
@@ -219,6 +253,43 @@ class MessageBubble extends StatelessWidget {
                                 message.formattedTimestamp,
                                 style: TextStyle(fontSize: 10, color: Colors.grey[500]),
                               ),
+                            ),
+                            
+                          if (childCount > 1) 
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: Container(
+                                height: 24,
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.05),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    InkWell(
+                                      onTap: onSwipeLeft,
+                                      borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
+                                      child: const Padding(
+                                        padding: EdgeInsets.symmetric(horizontal: 6),
+                                        child: Icon(Icons.chevron_left_rounded, size: 16),
+                                      ),
+                                    ),
+                                    Text(
+                                      '${currentSiblingIndex + 1} / $childCount',
+                                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                                    ),
+                                    InkWell(
+                                      onTap: onSwipeRight,
+                                      borderRadius: const BorderRadius.horizontal(right: Radius.circular(12)),
+                                      child: const Padding(
+                                        padding: EdgeInsets.symmetric(horizontal: 6),
+                                        child: Icon(Icons.chevron_right_rounded, size: 16),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              )
                             ),
                           
                           _ActionIcon(

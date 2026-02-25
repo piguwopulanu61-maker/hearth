@@ -42,12 +42,14 @@ class ThemeNotifier extends ChangeNotifier {
   bool _hideUserProfile = false;
   bool _userMessageRightAlign = true;
   bool _showMemoryStatus = true;
+  bool _aiBubbleLikeUser = false;
 
   ThemeNotifier(this._storage) {
     _backgroundPath = _storage.getBackgroundPath();
     _hideUserProfile = _storage.getHideUserProfile();
     _userMessageRightAlign = _storage.getUserMessageRightAlign();
     _showMemoryStatus = _storage.getShowMemoryStatus();
+    _aiBubbleLikeUser = _storage.getAiBubbleLikeUser();
   }
 
   ThemeMode get themeMode => ThemeMode.light;
@@ -55,6 +57,7 @@ class ThemeNotifier extends ChangeNotifier {
   bool get hideUserProfile => _hideUserProfile;
   bool get userMessageRightAlign => _userMessageRightAlign;
   bool get showMemoryStatus => _showMemoryStatus;
+  bool get aiBubbleLikeUser => _aiBubbleLikeUser;
 
   void setBackgroundPath(String? path) {
     _backgroundPath = path;
@@ -77,6 +80,12 @@ class ThemeNotifier extends ChangeNotifier {
   void setShowMemoryStatus(bool show) {
     _showMemoryStatus = show;
     _storage.saveShowMemoryStatus(show);
+    notifyListeners();
+  }
+
+  void setAiBubbleLikeUser(bool likeUser) {
+    _aiBubbleLikeUser = likeUser;
+    _storage.saveAiBubbleLikeUser(likeUser);
     notifyListeners();
   }
 }

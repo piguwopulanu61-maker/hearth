@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -12,6 +13,8 @@ import 'package:claude_chat_app/screens/generation_params_screen.dart';
 import 'package:claude_chat_app/screens/api_profiles_screen.dart';
 import 'package:claude_chat_app/screens/character_list_screen.dart';
 import 'package:claude_chat_app/screens/authors_note_screen.dart';
+import 'package:claude_chat_app/screens/prompt_preset_screen.dart';
+import 'package:claude_chat_app/screens/world_book_screen.dart';
 import '../main.dart'; // Import for ThemeNotifier
 
 class SettingsScreen extends StatefulWidget {
@@ -125,8 +128,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const Divider(),
                   SwitchListTile(
-                    title: const Text('隱藏用戶信息'),
-                    subtitle: const Text('隱藏用戶暱稱和頭像'),
+                    title: const Text('隱藏所有頭像'),
+                    subtitle: const Text('隱藏用戶與模型的名稱和頭像'),
                     value: themeNotifier.hideUserProfile,
                     onChanged: (value) => themeNotifier.setHideUserProfile(value),
                   ),
@@ -536,22 +539,134 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                     const SizedBox(height: 24),
 
-                    // Author's Note Section
-                    _buildSectionHeader("Author's Note", Icons.edit_note),
+                    // Prompt Engine Section
+                    _buildSectionHeader('提示詞引擎', Icons.account_tree_outlined),
                     const SizedBox(height: 8),
                     _buildCard(
-                      child: ListTile(
-                        leading: const Icon(Icons.edit_note),
-                        title: const Text("Author's Note"),
-                        subtitle: const Text('影響 AI 回應的隱藏提示'),
-                        trailing: const Icon(Icons.arrow_forward_ios, size: 16),
-                        contentPadding: EdgeInsets.zero,
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(builder: (context) => const AuthorsNoteScreen()),
-                          );
-                        },
+                      child: Column(
+                        children: [
+                          ListTile(
+                            leading: Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: Colors.indigo.withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Icon(Icons.settings_suggest, color: Colors.indigo),
+                            ),
+                            title: const Text('提示詞預設管理'),
+                            subtitle: Text(
+                              '設定發送給 AI 的記憶與設定塊順序',
+                              style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5)),
+                            ),
+                            trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(builder: (context) => const PromptPresetScreen()),
+                              );
+                            },
+                          ),
+                          const Divider(),
+                          ListTile(
+                            leading: Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: Colors.blueGrey.withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Icon(Icons.menu_book, color: Colors.blueGrey),
+                            ),
+                            title: const Text('世界書 (Lorebook)'),
+                            subtitle: Text(
+                              '設定對話背景設定與關鍵字觸發插片',
+                              style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5)),
+                            ),
+                            trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(builder: (context) => const WorldBookScreen()),
+                              );
+                            },
+                          ),
+                          const Divider(),
+                          ListTile(
+                            leading: const Icon(Icons.edit_note),
+                            title: const Text("Author's Note"),
+                            subtitle: const Text('影響 AI 回應的隱藏提示'),
+                            trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                            contentPadding: EdgeInsets.zero,
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(builder: (context) => const AuthorsNoteScreen()),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 24),
+
+                    // UI Preferences Section
+                    _buildSectionHeader('介面設定', Icons.palette_outlined),
+                    const SizedBox(height: 8),
+                    _buildCard(
+                      child: Column(
+                        children: [
+                          SwitchListTile(
+                            title: const Text('聊天標題顯示對話名稱'),
+                            subtitle: Text(
+                              '開啟後，頂部標題將顯示當前角色或對話名稱，而非模型名稱',
+                              style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5)),
+                            ),
+                            value: storage.getShowChatNameInHeader(),
+                            onChanged: (value) async {
+                              await storage.saveShowChatNameInHeader(value);
+                              setState(() {}); // Refresh UI
+                            },
+                          ),
+                          const Divider(),
+                          SwitchListTile(
+                            title: const Text('對話框顯示發送者名稱'),
+                            subtitle: Text(
+                              '開啟後，氣泡上方會顯示你或 AI 的名稱',
+                              style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5)),
+                            ),
+                            value: storage.getShowSenderNameInBubble(),
+                            onChanged: (value) async {
+                              await storage.saveShowSenderNameInBubble(value);
+                              setState(() {}); // Refresh UI
+                            },
+                          ),
+                          const Divider(),
+                          SwitchListTile(
+                            title: const Text('顯示快捷回覆按鈕'),
+                            subtitle: Text(
+                              '開啟後，輸入框上方會顯示「繼續」、「詳細描寫」等快捷指令',
+                              style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5)),
+                            ),
+                            value: storage.getShowQuickReplies(),
+                            onChanged: (value) async {
+                              await storage.saveShowQuickReplies(value);
+                              setState(() {}); // Refresh UI
+                            },
+                          ),
+                          const Divider(),
+                          SwitchListTile(
+                            title: const Text('讓 AI 泡泡外觀與我相同'),
+                            subtitle: Text(
+                              '開啟後，AI 的對話氣泡會套用您的外觀設定（底色和背景等）',
+                              style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5)),
+                            ),
+                            value: context.watch<ThemeNotifier>().aiBubbleLikeUser,
+                            onChanged: (value) {
+                              context.read<ThemeNotifier>().setAiBubbleLikeUser(value);
+                            },
+                          ),
+                        ],
                       ),
                     ),
 
@@ -679,7 +794,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   children: [
                                     const Text('Hearth', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                                     Text(
-                                      '版本 2.0.0',
+                                      '版本 8.1.0',
                                       style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5)),
                                     ),
                                   ],
@@ -1004,7 +1119,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     try {
       // 1. Get content
-      final content = chatService.getSessionExportContent();
+      // Convert to actual JSON string
+      final jsonContent = const JsonEncoder.withIndent('  ').convert(chatService.currentSession!.toJson());
       final dateStr = DateTime.now().toString().split('.')[0].replaceAll(':', '-').replaceAll(' ', '_');
       final defaultName = 'hearth_chat_$dateStr.json';
 
@@ -1012,7 +1128,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         // Mobile: Use Share Sheet
         final directory = await getTemporaryDirectory();
         final file = File('${directory.path}/$defaultName');
-        await file.writeAsString(content);
+        await file.writeAsString(jsonContent);
         
         // Share via share_plus
         // Using XFile for share_plus 7.x+
@@ -1030,7 +1146,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (outputFile == null) return;
 
         final file = File(outputFile);
-        await file.writeAsString(content);
+        await file.writeAsString(jsonContent);
         
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -1069,22 +1185,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['json'],
+        withData: true, // IMPORTANT: Request raw bytes to bypass Scoped Storage path issues
       );
 
       if (result == null || result.files.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('未選擇任何檔案，或檔案選擇器被取消'), backgroundColor: Colors.orange),
+          );
+        }
         return;
       }
 
-      final filePath = result.files.first.path;
-      if (filePath == null) {
+      final fileBytes = result.files.first.bytes;
+      String? jsonStr;
+      
+      if (fileBytes != null) {
+        // Platform provided raw bytes (Web, or Android content:// URI)
+        jsonStr = utf8.decode(fileBytes);
+      } else if (result.files.first.path != null) {
+        // Platform provided a standard path (Desktop, or some Android paths)
+        final file = File(result.files.first.path!);
+        if (await file.exists()) {
+          jsonStr = await file.readAsString();
+        }
+      }
+
+      if (jsonStr == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('無法讀取檔案內容 (受限於系統權限或檔案位於雲端)'), backgroundColor: Colors.orange),
+          );
+        }
         return;
       }
 
       final chatService = context.read<ChatService>();
-      final success = await chatService.importFromFile(filePath);
+      final String? errorMessage = await chatService.importFromJson(jsonStr);
       
       if (mounted) {
-        if (success) {
+        if (errorMessage == null) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text('聊天記錄導入成功！'),
@@ -1093,8 +1233,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           );
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('導入失敗，請檢查文件格式'),
+            SnackBar(
+              content: Text('導入失敗：\n$errorMessage'),
               backgroundColor: Colors.red,
             ),
           );
@@ -1104,7 +1244,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('導入錯誤: $e'),
+            content: Text('發生錯誤: $e'),
             backgroundColor: Colors.red,
           ),
         );

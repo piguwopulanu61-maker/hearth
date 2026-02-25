@@ -8,6 +8,8 @@ import '../models/memory.dart';
 import '../models/message.dart';
 import '../models/session.dart';
 import 'storage_service.dart';
+import 'prompt_builder.dart';
+import 'memory_extractor.dart';
 
 class ChatService extends ChangeNotifier {
   final StorageService _storage;
@@ -46,7 +48,8 @@ class ChatService extends ChangeNotifier {
   }
 
   ChatSession _createNewSession() {
-    final session = ChatSession(title: '新對話');
+    final activeCharId = _storage.getActiveCharacterId();
+    final session = ChatSession(title: '新對話', characterId: activeCharId);
     _sessions.insert(0, session);
     _storage.saveSession(session);
     _storage.saveCurrentSessionId(session.id);
@@ -96,6 +99,16 @@ class ChatService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> moveSessionToCharacter(String sessionId, String? characterId) async {
+    final sessionIndex = _sessions.indexWhere((s) => s.id == sessionId);
+    if (sessionIndex != -1) {
+      final session = _sessions[sessionIndex];
+      session.characterId = characterId;
+      await _storage.saveSession(session);
+      notifyListeners();
+    }
+  }
+
   Future<void> renameSession(String sessionId, String newTitle) async {
     final index = _sessions.indexWhere((s) => s.id == sessionId);
     if (index != -1) {
@@ -127,18 +140,19 @@ class ChatService extends ChangeNotifier {
 
     final index = _currentSession!.messages.indexWhere((m) => m.id == messageId);
     if (index == -1) return;
-
-    _currentSession!.messages.removeRange(index, _currentSession!.messages.length);
     
-    if (_currentSession!.messages.isEmpty) return;
-    
-    final lastMessage = _currentSession!.messages.last;
-    if (!lastMessage.isUser) {
+    final targetMsg = _currentSession!.messages[index];
+    if (!targetMsg.isUser) {
+      if (targetMsg.parentId == null) return;
+      // Change the head to point to the parent of the AI answer (which is the user's question)
+      _currentSession!.currentHeadId = targetMsg.parentId;
+      final parentMsg = _currentSession!.messages.firstWhere((m) => m.id == targetMsg.parentId, orElse: () => _currentSession!.messages.first);
+      if (!parentMsg.isUser) return;
+      await _executeChatTurn(parentMsg.content);
+    } else {
       notifyListeners();
       return;
     }
-
-    await _executeChatTurn(lastMessage.content); 
   }
   
   Future<void> editMessage(String messageId, String newContent) async {
@@ -148,13 +162,38 @@ class ChatService extends ChangeNotifier {
     if (index == -1) return;
     
     final oldMessage = _currentSession!.messages[index];
-    _currentSession!.messages[index] = oldMessage.copyWith(content: newContent);
-
-    if (index + 1 < _currentSession!.messages.length) {
-      _currentSession!.messages.removeRange(index + 1, _currentSession!.messages.length);
-    }
+    
+    final newMessage = oldMessage.copyWith(
+      id: const Uuid().v4(),
+      content: newContent,
+      timestamp: DateTime.now()
+    );
+    
+    _currentSession!.messages.add(newMessage);
+    _currentSession!.currentHeadId = newMessage.id;
     
     await _executeChatTurn(newContent);
+  }
+
+  void switchToBranch(String messageId) {
+    if (_currentSession == null) return;
+
+    // Find the deepest leaf node spanning from this message
+    String currentId = messageId;
+    bool foundChild = true;
+    while (foundChild) {
+      final children = _currentSession!.messages.where((m) => m.parentId == currentId).toList();
+      if (children.isEmpty) {
+        foundChild = false;
+      } else {
+        // Typically take the last child created as the active path
+        currentId = children.last.id;
+      }
+    }
+
+    _currentSession!.currentHeadId = currentId;
+    _storage.saveSession(_currentSession!);
+    notifyListeners();
   }
 
   // ═══════════════════════════════════════════
@@ -187,61 +226,22 @@ class ChatService extends ChangeNotifier {
         return;
       }
 
-      // Build context
-      final contextLimit = _storage.getContextLimit();
-      final allMessages = _currentSession!.messages.toList();
-      var limitedMessages = allMessages.length <= contextLimit
-          ? allMessages.toList()
-          : allMessages.sublist(allMessages.length - contextLimit).toList();
-
-      // Author's Note — inject hidden system message at configured depth
-      final authorsNote = _storage.getAuthorsNote();
-      if (_storage.getAuthorsNoteEnabled() && authorsNote.isNotEmpty) {
-        final depth = _storage.getAuthorsNoteDepth();
-        final insertIndex = (limitedMessages.length - depth).clamp(0, limitedMessages.length);
-        limitedMessages.insert(insertIndex, Message(
-          id: 'authors_note',
-          content: "[Author's Note: $authorsNote]",
-          isUser: false,
-          timestamp: DateTime.now(),
-        ));
-      }
-
-      // System Prompt — active character overrides default
-      String systemPrompt = _storage.getSystemPrompt();
-      final activeChar = _storage.getActiveCharacter();
-      if (activeChar != null && activeChar.systemPrompt.isNotEmpty) {
-        systemPrompt = activeChar.systemPrompt;
-      }
+      // Build context using PromptBuilder
+      final promptBuilder = PromptBuilder(_storage);
+      final promptResult = promptBuilder.buildPrompt(
+        allMessages: _currentSession!.messages.toList(),
+        isAnthropicFormat: apiFormat == 'anthropic',
+      );
 
       // Route to format-specific handler
       if (apiFormat == 'openai') {
-        await _executeOpenAI(baseUrl, apiPath, apiKey, modelName, systemPrompt, limitedMessages);
+        await _executeOpenAI(baseUrl, apiPath, apiKey, modelName, promptResult.systemPrompt, promptResult.messages);
       } else if (apiFormat == 'google') {
-        await _executeGoogle(baseUrl, apiPath, apiKey, modelName, systemPrompt, limitedMessages);
+        await _executeGoogle(baseUrl, apiPath, apiKey, modelName, promptResult.systemPrompt, promptResult.messages);
       } else {
-        // Anthropic (default) - add memory context only if memory is enabled
+        // Anthropic (default)
         final memoryEnabled = _storage.getMemoryEnabled();
-        if (memoryEnabled) {
-          final memories = _storage.loadAllMemories();
-          if (memories.isNotEmpty) {
-            systemPrompt += '\n\n<memories>\n';
-            for (var m in memories) {
-              systemPrompt += 'Memory ID: ${m.id}\nContent: ${m.content}\nCreated: ${m.createdAt}\n---\n';
-            }
-            systemPrompt += '</memories>';
-          }
-          systemPrompt += '\n\nYou have access to a set of tools to manage a "Memory Bank" for the user. '
-              'Since you are stateless, use these tools to persist important information about the user '
-              '(nickname, hobbies, preferences, plans, etc.). '
-              'These memories will be provided in the <memories> context in future conversations. '
-              'Rules:\n'
-              '1. Consolidate similar memories to avoid duplicates.\n'
-              '2. Use absolute dates when recording time-sensitive info.\n'
-              '3. Actively update or delete outdated memories.\n';
-        }
-
-        await _executeAnthropic(baseUrl, apiPath, apiKey, modelName, systemPrompt, limitedMessages, memoryEnabled);
+        await _executeAnthropic(baseUrl, apiPath, apiKey, modelName, promptResult.systemPrompt, promptResult.messages, memoryEnabled);
       }
     } catch (e) {
       _error = '網絡錯誤: $e';
@@ -250,6 +250,11 @@ class ChatService extends ChangeNotifier {
 
     _isLoading = false;
     notifyListeners();
+
+    // Trigger background memory extraction after chat completes smoothly
+    if (_error == null && _currentSession != null && !_isRequestCancelled) {
+      MemoryExtractor.extractMemoriesInBackground(_storage, _currentSession!.messages.toList());
+    }
   }
 
   // ═══════════════════════════════════════════
@@ -327,7 +332,9 @@ class ChatService extends ChangeNotifier {
       final messageId = const Uuid().v4();
       _currentSession!.messages.add(Message(
         id: messageId, content: '', isUser: false, timestamp: DateTime.now(),
+        parentId: _currentSession!.currentHeadId,
       ));
+      _currentSession!.currentHeadId = messageId;
       final msgIndex = _currentSession!.messages.length - 1;
       notifyListeners();
 
@@ -382,9 +389,12 @@ class ChatService extends ChangeNotifier {
       final data = jsonDecode(utf8.decode(response.bodyBytes));
       final content = data['choices']?[0]?['message']?['content'] ?? '';
 
+      final messageId = const Uuid().v4();
       _currentSession!.messages.add(Message(
-        id: const Uuid().v4(), content: content, isUser: false, timestamp: DateTime.now(),
+        id: messageId, content: content, isUser: false, timestamp: DateTime.now(),
+        parentId: _currentSession!.currentHeadId,
       ));
+      _currentSession!.currentHeadId = messageId;
       await _finalizeSession();
     }
   }
@@ -460,7 +470,9 @@ class ChatService extends ChangeNotifier {
       final messageId = const Uuid().v4();
       _currentSession!.messages.add(Message(
         id: messageId, content: '', isUser: false, timestamp: DateTime.now(),
+        parentId: _currentSession!.currentHeadId,
       ));
+      _currentSession!.currentHeadId = messageId;
       final msgIndex = _currentSession!.messages.length - 1;
       notifyListeners();
 
@@ -526,9 +538,12 @@ class ChatService extends ChangeNotifier {
       final data = jsonDecode(utf8.decode(response.bodyBytes));
       final content = data['candidates']?[0]?['content']?['parts']?[0]?['text'] ?? '';
 
+      final messageId = const Uuid().v4();
       _currentSession!.messages.add(Message(
-        id: const Uuid().v4(), content: content, isUser: false, timestamp: DateTime.now(),
+        id: messageId, content: content, isUser: false, timestamp: DateTime.now(),
+        parentId: _currentSession!.currentHeadId,
       ));
+      _currentSession!.currentHeadId = messageId;
       await _finalizeSession();
     }
   }
@@ -619,220 +634,93 @@ class ChatService extends ChangeNotifier {
       }
     }).expand((list) => list).toList();
 
-    // Memory tools
-    final tools = [
-      {
-        'name': 'create_memory',
-        'description': 'Create a new memory to store information about the user.',
-        'input_schema': {
-          'type': 'object',
-          'properties': {
-            'content': {'type': 'string', 'description': 'The content of the memory to store.'}
-          },
-          'required': ['content']
-        }
-      },
-      {
-        'name': 'update_memory',
-        'description': 'Update an existing memory by its ID.',
-        'input_schema': {
-          'type': 'object',
-          'properties': {
-            'id': {'type': 'string', 'description': 'The ID of the memory to update.'},
-            'content': {'type': 'string', 'description': 'The new content of the memory.'}
-          },
-          'required': ['id', 'content']
-        }
-      },
-      {
-        'name': 'delete_memory',
-        'description': 'Delete a memory by its ID.',
-        'input_schema': {
-          'type': 'object',
-          'properties': {
-            'id': {'type': 'string', 'description': 'The ID of the memory to delete.'}
-          },
-          'required': ['id']
-        }
-      }
-    ];
-
-    bool keepGoing = true;
     String accumulatedThinking = '';
     String accumulatedText = '';
     String? assistantMessageId;
-    List<Map<String, dynamic>> allAssistantToolCalls = [];
-    List<Map<String, dynamic>> allAssistantToolResults = [];
 
-    while (keepGoing) {
-      if (_isRequestCancelled) break;
-      Map<String, dynamic> responseData;
-      final isStreamCallback = _storage.getStreamResponse();
+    if (_isRequestCancelled) return;
+    Map<String, dynamic> responseData;
+    final isStreamCallback = _storage.getStreamResponse();
 
-      if (isStreamCallback) {
-        final body = <String, dynamic>{
-          'model': modelName,
-          'max_tokens': _storage.getMaxTokens(),
-          'system': systemPrompt,
-          'messages': conversationHistory,
-          'stream': true,
-          'temperature': _storage.getTemperature(),
-          'top_p': _storage.getTopP(),
-        };
-        if (memoryEnabled) body['tools'] = tools;
-        responseData = await _streamRequest(
-          url: fullUrl,
-          headers: headers,
-          body: body,
-          accumulatedThinking: accumulatedThinking,
-          accumulatedText: accumulatedText,
-          existingMessageId: assistantMessageId,
-        );
-        assistantMessageId = responseData['message_id'];
-      } else {
-        final body = <String, dynamic>{
-          'model': modelName,
-          'max_tokens': _storage.getMaxTokens(),
-          'system': systemPrompt,
-          'messages': conversationHistory,
-          'temperature': _storage.getTemperature(),
-          'top_p': _storage.getTopP(),
-        };
-        if (memoryEnabled) body['tools'] = tools;
-        final response = await http.post(
-          Uri.parse(fullUrl),
-          headers: headers,
-          body: jsonEncode(body),
-        );
+    if (isStreamCallback) {
+      final body = <String, dynamic>{
+        'model': modelName,
+        'max_tokens': _storage.getMaxTokens(),
+        'system': systemPrompt,
+        'messages': conversationHistory,
+        'stream': true,
+        'temperature': _storage.getTemperature(),
+        'top_p': _storage.getTopP(),
+      };
+      responseData = await _streamRequest(
+        url: fullUrl,
+        headers: headers,
+        body: body,
+        accumulatedThinking: accumulatedThinking,
+        accumulatedText: accumulatedText,
+        existingMessageId: assistantMessageId,
+      );
+      assistantMessageId = responseData['message_id'];
+    } else {
+      final body = <String, dynamic>{
+        'model': modelName,
+        'max_tokens': _storage.getMaxTokens(),
+        'system': systemPrompt,
+        'messages': conversationHistory,
+        'temperature': _storage.getTemperature(),
+        'top_p': _storage.getTopP(),
+      };
+      final response = await http.post(
+        Uri.parse(fullUrl),
+        headers: headers,
+        body: jsonEncode(body),
+      );
 
-        if (response.statusCode != 200) {
-          final errorData = jsonDecode(response.body);
-          throw Exception('API 錯誤: ${errorData['error']?['message'] ?? response.statusCode}');
+      if (response.statusCode != 200) {
+        final errorData = jsonDecode(response.body);
+        throw Exception('API 錯誤: ${errorData['error']?['message'] ?? response.statusCode}');
+      }
+      responseData = jsonDecode(utf8.decode(response.bodyBytes));
+    }
+
+    if (responseData['content'] != null) {
+      final contentList = responseData['content'] as List;
+      String textContent = '';
+
+      for (var item in contentList) {
+        if (item['type'] == 'text') {
+          textContent += item['text'];
+        } else if (item['type'] == 'thinking') {
+          accumulatedThinking += '${item['thinking']}\n\n';
         }
-        responseData = jsonDecode(utf8.decode(response.bodyBytes));
       }
 
-      if (responseData['content'] != null) {
-        final contentList = responseData['content'] as List;
-        String textContent = '';
-        List<Map<String, dynamic>> toolCalls = [];
+      accumulatedText += textContent;
 
-        for (var item in contentList) {
-          if (item['type'] == 'text') {
-            textContent += item['text'];
-          } else if (item['type'] == 'thinking') {
-            accumulatedThinking += '${item['thinking']}\n\n';
-          } else if (item['type'] == 'tool_use') {
-            toolCalls.add({
-              'id': item['id'],
-              'name': item['name'],
-              'input': item['input'],
-            });
-          }
-        }
-
-        if (toolCalls.isNotEmpty) {
-          allAssistantToolCalls.addAll(toolCalls);
-        }
-
-        accumulatedText += textContent;
-
-        conversationHistory.add({
-          'role': 'assistant',
-          'content': contentList,
-        });
-
-        if (toolCalls.isNotEmpty) {
-          List<Map<String, dynamic>> toolResults = [];
-          for (var call in toolCalls) {
-            String result = '';
-            try {
-              if (call['name'] == 'create_memory') {
-                final content = call['input']['content'];
-                final memory = Memory.create(content);
-                await _storage.saveMemory(memory);
-                result = 'Memory created with ID: ${memory.id}';
-              } else if (call['name'] == 'update_memory') {
-                final id = call['input']['id'];
-                final content = call['input']['content'];
-                final memories = _storage.loadAllMemories();
-                final exists = memories.any((m) => m.id == id);
-                if (exists) {
-                  final m = memories.firstWhere((m) => m.id == id);
-                  m.content = content;
-                  m.updatedAt = DateTime.now();
-                  await _storage.saveMemory(m);
-                  result = 'Memory updated.';
-                } else {
-                  result = 'Error: Memory ID not found.';
-                }
-              } else if (call['name'] == 'delete_memory') {
-                final id = call['input']['id'];
-                await _storage.deleteMemory(id);
-                result = 'Memory deleted.';
-              } else {
-                result = 'Error: Unknown tool.';
-              }
-            } catch (e) {
-              result = 'Error executing tool: $e';
-            }
-
-            toolResults.add({
-              'type': 'tool_result',
-              'tool_use_id': call['id'],
-              'content': result,
-            });
-          }
-
-          conversationHistory.add({
-            'role': 'user',
-            'content': toolResults,
-          });
-
-          allAssistantToolResults.addAll(toolResults);
-        } else {
-          keepGoing = false;
-
-          if (!isStreamCallback) {
-            if (assistantMessageId == null) {
-              assistantMessageId = const Uuid().v4();
-              final assistantMessage = Message(
-                id: assistantMessageId!,
-                content: accumulatedText,
-                isUser: false,
-                timestamp: DateTime.now(),
-                thinking: accumulatedThinking.trim().isNotEmpty ? accumulatedThinking.trim() : null,
-                toolCalls: allAssistantToolCalls.isNotEmpty ? allAssistantToolCalls : null,
-                toolResults: allAssistantToolResults.isNotEmpty ? allAssistantToolResults : null,
-              );
-              _currentSession!.messages.add(assistantMessage);
-            } else {
-              final index = _currentSession!.messages.indexWhere((m) => m.id == assistantMessageId);
-              if (index != -1) {
-                _currentSession!.messages[index] = _currentSession!.messages[index].copyWith(
-                  content: accumulatedText,
-                  thinking: accumulatedThinking.trim().isNotEmpty ? accumulatedThinking.trim() : null,
-                  toolCalls: allAssistantToolCalls.isNotEmpty ? allAssistantToolCalls : null,
-                  toolResults: allAssistantToolResults.isNotEmpty ? allAssistantToolResults : null,
-                );
-              }
-            }
-          } else {
-            final index = _currentSession!.messages.indexWhere((m) => m.id == assistantMessageId);
-            if (index != -1) {
-              _currentSession!.messages[index] = _currentSession!.messages[index].copyWith(
-                thinking: accumulatedThinking.trim().isNotEmpty ? accumulatedThinking.trim() : null,
-                toolCalls: allAssistantToolCalls.isNotEmpty ? allAssistantToolCalls : null,
-                toolResults: allAssistantToolResults.isNotEmpty ? allAssistantToolResults : null,
-              );
-            }
-          }
-
-          await _finalizeSession();
-        }
+      if (!isStreamCallback) {
+          assistantMessageId = const Uuid().v4();
+          final assistantMessage = Message(
+            id: assistantMessageId!,
+            content: accumulatedText,
+            isUser: false,
+            timestamp: DateTime.now(),
+            thinking: accumulatedThinking.trim().isNotEmpty ? accumulatedThinking.trim() : null,
+            parentId: _currentSession!.currentHeadId,
+          );
+          _currentSession!.messages.add(assistantMessage);
+          _currentSession!.currentHeadId = assistantMessage.id;
       } else {
-        throw Exception('Unexpected response format');
+        final index = _currentSession!.messages.indexWhere((m) => m.id == assistantMessageId);
+        if (index != -1) {
+          _currentSession!.messages[index] = _currentSession!.messages[index].copyWith(
+            thinking: accumulatedThinking.trim().isNotEmpty ? accumulatedThinking.trim() : null,
+          );
+        }
       }
+
+      await _finalizeSession();
+    } else {
+      throw Exception('Unexpected response format');
     }
   }
 
@@ -855,8 +743,10 @@ class ChatService extends ChangeNotifier {
       isUser: true,
       timestamp: DateTime.now(),
       attachmentPaths: attachmentPaths,
+      parentId: _currentSession!.currentHeadId,
     );
     _currentSession!.messages.add(userMessage);
+    _currentSession!.currentHeadId = userMessage.id;
     _currentSession!.updatedAt = DateTime.now();
     
     if (_currentSession!.messages.length == 1) {
@@ -889,9 +779,9 @@ class ChatService extends ChangeNotifier {
     return buffer.toString();
   }
 
-  Future<bool> importFromFile(String filePath) async {
-    final session = await _storage.importSessionFromFile(filePath);
-    if (session != null) {
+  Future<String?> importFromJson(String jsonStr) async {
+    try {
+      final session = await _storage.importSessionFromJson(jsonStr);
       final newSession = ChatSession(
         title: session.title,
         messages: session.messages,
@@ -901,9 +791,10 @@ class ChatService extends ChangeNotifier {
       _currentSession = newSession;
       await _storage.saveCurrentSessionId(newSession.id);
       notifyListeners();
-      return true;
+      return null; // success
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
     }
-    return false;
   }
 
   void clearError() {
@@ -943,8 +834,10 @@ class ChatService extends ChangeNotifier {
         isUser: false,
         timestamp: DateTime.now(),
         thinking: accumulatedThinking.isNotEmpty ? accumulatedThinking : null,
+        parentId: _currentSession!.currentHeadId,
       );
       _currentSession!.messages.add(newMessage);
+      _currentSession!.currentHeadId = newMessage.id;
       currentMessageIndex = _currentSession!.messages.length - 1;
     }
 

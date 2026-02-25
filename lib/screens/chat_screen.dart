@@ -73,16 +73,70 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
         title: Consumer<ChatService>(
           builder: (context, chatService, child) {
-            final modelName = storage.getModelDisplayName();
-            return Text(modelName);
+            String titleName = '';
+            if (storage.getShowChatNameInHeader()) {
+              final activeChar = storage.getActiveCharacter();
+              if (activeChar != null) {
+                titleName = activeChar.name;
+              } else if (chatService.currentSession != null) {
+                titleName = chatService.currentSession!.title;
+              } else {
+                titleName = '新對話';
+              }
+            } else {
+              titleName = storage.getModelDisplayName();
+            }
+            
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(titleName),
+                if (storage.getShowChatNameInHeader())
+                  Text(
+                    storage.getModelDisplayName(), 
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.normal,
+                      color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
+                    ),
+                  ),
+              ],
+            );
           },
         ),
         actions: [
-          IconButton(
+          PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert),
-            onPressed: () {
-              // Action disabled as per user request in v5.0
+            onSelected: (value) {
+              if (value == 'character') {
+                _showCharacterSelector(context, storage);
+              } else if (value == 'preset') {
+                _showPresetSelector(context, storage);
+              }
             },
+            itemBuilder: (context) => [
+              const PopupMenuItem(
+                value: 'character',
+                child: Row(
+                  children: [
+                    Icon(Icons.person_outline, size: 20),
+                    SizedBox(width: 8),
+                    Text('切換角色卡'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'preset',
+                child: Row(
+                  children: [
+                    Icon(Icons.account_tree_outlined, size: 20),
+                    SizedBox(width: 8),
+                    Text('切換提示詞預設'),
+                  ],
+                ),
+              ),
+            ],
           ),
           const SizedBox(width: 4),
         ],
@@ -135,6 +189,21 @@ class _ChatScreenState extends State<ChatScreen> {
                                 itemCount: chatService.messages.length,
                                 itemBuilder: (context, index) {
                                   final message = chatService.messages[index];
+                                  final allMessages = chatService.currentSession!.messages;
+                                  final siblings = allMessages.where((m) => m.parentId == message.parentId).toList();
+                                  final siblingIndex = siblings.indexWhere((m) => m.id == message.id);
+                                  
+                                  VoidCallback? onSwipeLeft;
+                                  VoidCallback? onSwipeRight;
+                                  
+                                  if (siblingIndex > 0) {
+                                      onSwipeLeft = () => chatService.switchToBranch(siblings[siblingIndex - 1].id);
+                                  }
+                                  
+                                  if (siblingIndex < siblings.length - 1) {
+                                      onSwipeRight = () => chatService.switchToBranch(siblings[siblingIndex + 1].id);
+                                  }
+
                                   return MessageBubble(
                                     message: message,
                                     isLastMessage: index == chatService.messages.length - 1,
@@ -143,6 +212,10 @@ class _ChatScreenState extends State<ChatScreen> {
                                     onDelete: () => _confirmDelete(context, chatService, message.id),
                                     onRegenerate: () => _confirmRegenerate(context, chatService, message.id),
                                     onEdit: (newContent) => _handleEdit(context, chatService, message.id, newContent),
+                                    childCount: siblings.length,
+                                    currentSiblingIndex: siblingIndex,
+                                    onSwipeLeft: onSwipeLeft,
+                                    onSwipeRight: onSwipeRight,
                                   );
                                 },
                               ),
@@ -390,6 +463,135 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  void _showPresetSelector(BuildContext context, StorageService storage) {
+    final presets = storage.loadAllPromptPresets();
+    final activeId = storage.getActivePromptPresetId() ?? 'default';
+
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (BuildContext ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16.0),
+                child: Text(
+                  '選擇提示詞預設',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+              ),
+              const Divider(height: 1),
+              ...presets.map((preset) => ListTile(
+                leading: Icon(
+                  preset.id == activeId ? Icons.check_circle : Icons.circle_outlined,
+                  color: preset.id == activeId ? Theme.of(context).colorScheme.primary : Colors.grey,
+                ),
+                title: Text(preset.name),
+                subtitle: Text('包含 ${preset.blockOrder.where((b) => preset.blockEnabled[b] == true).length} 個區塊'),
+                onTap: () async {
+                  await storage.saveActivePromptPresetId(preset.id);
+                  Navigator.pop(ctx);
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('已切換提示詞預設至：${preset.name}')),
+                    );
+                  }
+                },
+              )),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _showCharacterSelector(BuildContext context, StorageService storage) {
+    final characters = storage.loadAllCharacters();
+    final activeId = storage.getActiveCharacterId();
+
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (BuildContext ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16.0),
+                child: Text(
+                  '選擇角色卡',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    ...characters.map((char) => ListTile(
+                      leading: Icon(
+                        char.id == activeId ? Icons.check_circle : Icons.circle_outlined,
+                        color: char.id == activeId ? Theme.of(context).colorScheme.primary : Colors.grey,
+                      ),
+                      title: Text(char.name),
+                      subtitle: Text(
+                        char.description.isNotEmpty ? char.description : '無描述',
+                        maxLines: 1, 
+                        overflow: TextOverflow.ellipsis
+                      ),
+                      onTap: () async {
+                        await storage.setActiveCharacter(char.id);
+                        Navigator.pop(ctx);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('已切換角色卡至：${char.name}')),
+                          );
+                          setState(() {}); // Update the AppBar title
+                        }
+                      },
+                    )),
+                    if (characters.isNotEmpty)
+                      ListTile(
+                        leading: const Icon(Icons.person_off_outlined, color: Colors.grey),
+                        title: const Text('停用角色卡', style: TextStyle(color: Colors.grey)),
+                        onTap: () async {
+                          await storage.setActiveCharacter(null);
+                          Navigator.pop(ctx);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('已停用角色卡')),
+                            );
+                            setState(() {}); // Update the AppBar title
+                          }
+                        },
+                      ),
+                    if (characters.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.all(16.0),
+                        child: Text(
+                          '還沒有任何角色卡，請先到設定中建立或匯入喔。', 
+                          style: TextStyle(color: Colors.grey),
+                          textAlign: TextAlign.center,
+                        )
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

@@ -104,6 +104,9 @@ class _ChatInputState extends State<ChatInput> {
 
   @override
   Widget build(BuildContext context) {
+    final quickReplies = ['繼續', '詳細描寫', '放慢節奏', '推動劇情', '換個說法', '第一人稱視角'];
+    final showQuickReplies = context.watch<StorageService>().getShowQuickReplies();
+    
     return Container(
       decoration: const BoxDecoration(
         color: Colors.white,
@@ -114,7 +117,39 @@ class _ChatInputState extends State<ChatInput> {
       child: SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // Quick Replies Row
+            if (widget.enabled && showQuickReplies)
+              SizedBox(
+                height: 48,
+                child: ListView.separated(
+                  physics: const BouncingScrollPhysics(),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  scrollDirection: Axis.horizontal,
+                  itemCount: quickReplies.length,
+                  separatorBuilder: (context, index) => const SizedBox(width: 8),
+                  itemBuilder: (context, index) {
+                    final reply = quickReplies[index];
+                    return ActionChip(
+                      label: Text(reply, style: const TextStyle(fontSize: 12)),
+                      backgroundColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.1),
+                      side: BorderSide.none,
+                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+                      onPressed: () {
+                        setState(() {
+                          _controller.text = reply;
+                          _controller.selection = TextSelection.collapsed(offset: _controller.text.length);
+                          _hasText = true;
+                        });
+                        // Optional: automatically give focus
+                        _focusNode.requestFocus();
+                      },
+                    );
+                  },
+                ),
+              ),
+              
             // Attachments Preview
             if (_attachments.isNotEmpty)
               Container(

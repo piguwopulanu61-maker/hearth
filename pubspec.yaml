@@ -1,7 +1,7 @@
 name: claude_chat_app
 description: "A beautiful chat app for Claude AI"
 publish_to: 'none'
-version: 2.0.0+21
+version: 8.5.0+26
 
 environment:
   sdk: ^3.6.1

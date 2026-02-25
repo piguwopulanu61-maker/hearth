@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/chat_service.dart';
+import '../services/storage_service.dart';
 
 class SessionListScreen extends StatefulWidget {
   const SessionListScreen({super.key});
@@ -38,7 +39,11 @@ class _SessionListScreenState extends State<SessionListScreen> {
       ),
       body: Consumer<ChatService>(
         builder: (context, chatService, child) {
-          final allSessions = chatService.sessions;
+          final storageService = context.read<StorageService>();
+          final activeCharId = storageService.getActiveCharacterId();
+          final activeChar = storageService.getActiveCharacter();
+          
+          final allSessions = chatService.sessions.where((s) => s.characterId == activeCharId).toList();
           final sessions = allSessions.where((s) {
             return s.title.toLowerCase().contains(_searchQuery.toLowerCase());
           }).toList();
@@ -50,9 +55,9 @@ class _SessionListScreenState extends State<SessionListScreen> {
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
                   child: Text(
-                    '對話列表',
-                    style: TextStyle(
-                      fontSize: 40,
+                    activeChar == null ? '一般對話' : '與 ${activeChar.name} 的對話',
+                    style: const TextStyle(
+                      fontSize: 32,
                       fontWeight: FontWeight.w900,
                       fontFamily: 'serif',
                       color: Colors.black87,
@@ -159,13 +164,25 @@ class _SessionListScreenState extends State<SessionListScreen> {
                                   PopupMenuButton<String>(
                                     icon: Icon(Icons.more_horiz, color: Colors.grey[400], size: 20),
                                     onSelected: (value) async {
-                                      if (value == 'rename') {
+                                      if (value == 'move') {
+                                        _showMoveDialog(context, storageService, chatService, session.id);
+                                      } else if (value == 'rename') {
                                         _showRenameDialog(context, chatService, session.id, session.title);
                                       } else if (value == 'delete') {
                                         _showDeleteDialog(context, chatService, session.id);
                                       }
                                     },
                                     itemBuilder: (context) => [
+                                      const PopupMenuItem(
+                                        value: 'move',
+                                        child: Row(
+                                          children: [
+                                            Icon(Icons.drive_file_move_outline, size: 18),
+                                            SizedBox(width: 8),
+                                            Text('移動至角色...'),
+                                          ],
+                                        ),
+                                      ),
                                       const PopupMenuItem(
                                         value: 'rename',
                                         child: Row(
@@ -228,6 +245,67 @@ class _SessionListScreenState extends State<SessionListScreen> {
 
   String _formatChineseDate(DateTime date) {
     return '${date.year}年${date.month}月${date.day}日';
+  }
+
+  void _showMoveDialog(BuildContext context, StorageService storageService, ChatService chatService, String sessionId) {
+    final characters = storageService.loadAllCharacters();
+    
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (BuildContext ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16.0),
+                child: Text(
+                  '移動至角色卡...',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    ListTile(
+                      leading: const Icon(Icons.person_off_outlined, color: Colors.grey),
+                      title: const Text('無角色卡 (一般對話)'),
+                      onTap: () {
+                        chatService.moveSessionToCharacter(sessionId, null);
+                        Navigator.pop(ctx);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('已移至一般對話')),
+                          );
+                        }
+                      },
+                    ),
+                    ...characters.map((char) => ListTile(
+                      leading: const Icon(Icons.person_outline),
+                      title: Text(char.name),
+                      onTap: () {
+                        chatService.moveSessionToCharacter(sessionId, char.id);
+                        Navigator.pop(ctx);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('已移至 ${char.name} 的對話')),
+                          );
+                        }
+                      },
+                    )),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   void _showRenameDialog(BuildContext context, ChatService chatService, String sessionId, String currentTitle) {

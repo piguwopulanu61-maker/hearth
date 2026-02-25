@@ -9,12 +9,17 @@ import '../models/memory.dart';
 import '../models/api_profile.dart';
 import '../models/character_card.dart';
 
+import '../models/prompt_preset.dart';
+import '../models/world_book_entry.dart';
+
 class StorageService {
   late Box<String> _sessionsBox;
   late Box<String> _settingsBox;
   late Box<String> _memoriesBox;
   late Box<String> _profilesBox;
   late Box<String> _charactersBox;
+  late Box<String> _presetsBox;
+  late Box<String> _worldBookBox;
   final _secureStorage = const FlutterSecureStorage();
 
   Future<void> init() async {
@@ -23,6 +28,12 @@ class StorageService {
     _memoriesBox = await Hive.openBox<String>('memories');
     _profilesBox = await Hive.openBox<String>('api_profiles');
     _charactersBox = await Hive.openBox<String>('character_cards');
+    _presetsBox = await Hive.openBox<String>('prompt_presets');
+    _worldBookBox = await Hive.openBox<String>('world_book_entries');
+    _memoriesBox = await Hive.openBox<String>('memories');
+    _profilesBox = await Hive.openBox<String>('api_profiles');
+    _charactersBox = await Hive.openBox<String>('character_cards');
+    _presetsBox = await Hive.openBox<String>('prompt_presets');
   }
 
   // API Key management (secure storage)
@@ -137,6 +148,16 @@ class StorageService {
     await _settingsBox.put('stream_response', enabled.toString());
   }
 
+  // AI Bubble styling
+  Future<void> saveAiBubbleLikeUser(bool enabled) async {
+    await _settingsBox.put('ai_bubble_like_user', enabled.toString());
+  }
+
+  bool getAiBubbleLikeUser() {
+    final value = _settingsBox.get('ai_bubble_like_user', defaultValue: 'false');
+    return value == 'true';
+  }
+
   bool getStreamResponse() {
     final value = _settingsBox.get('stream_response', defaultValue: 'false');
     return value == 'true';
@@ -234,24 +255,166 @@ class StorageService {
     }
   }
 
-  // Import session from file
-  Future<ChatSession?> importSessionFromFile(String filePath) async {
+  // Import session from json string - supports multiple JSON formats
+  Future<ChatSession> importSessionFromJson(String jsonStr) async {
     try {
-      final file = File(filePath);
-      final json = await file.readAsString();
-      return ChatSession.fromJson(jsonDecode(json));
+      dynamic decoded;
+      bool isJsonParsed = false;
+      String lastError = '';
+
+      try {
+        // First, attempt to parse the entire text as JSON
+        decoded = jsonDecode(jsonStr);
+        isJsonParsed = true;
+      } catch (e) {
+        lastError = e.toString();
+        // If it fails, brute-force search for the start of a valid JSON object or array.
+        // Some systems prepend "Chat Export: " or other meaningless text headers.
+        int attempts = 0;
+        for (int i = 0; i < jsonStr.length; i++) {
+          final char = jsonStr[i];
+          if (char == '{' || char == '[') {
+            attempts++;
+            try {
+              decoded = jsonDecode(jsonStr.substring(i));
+              isJsonParsed = true;
+              break;
+            } catch (innerError) {
+              lastError = innerError.toString();
+              // Ignore and keep searching
+            }
+            if (attempts > 100) break; // Optimization: give up if we fail 100 times
+          }
+        }
+      }
+
+      if (!isJsonParsed) {
+        // Fallback: The file is likely a Plaintext Transcript rather than JSON at all.
+        // E.g. "[User] (2026-02-20)\nHello"
+        final textMessages = _parsePlainTextTranscript(jsonStr);
+        if (textMessages.isNotEmpty) {
+          final session = ChatSession(
+            title: '純文字匯入的對話',
+            messages: textMessages,
+          );
+          session.autoTitle();
+          return session;
+        }
+
+        throw Exception('無法識別 JSON 結構，這份檔案可能是一般的純文字對話紀錄或是格式不支援。\n(例如：$lastError)');
+      }
+
+      // Format 1: Hearth native format — a Map with 'messages' key
+      if (decoded is Map<String, dynamic>) {
+        if (decoded.containsKey('messages')) {
+          return ChatSession.fromJson(decoded);
+        }
+        // Format 1b: Maybe a single message object? Wrap it.
+        if (decoded.containsKey('content') || decoded.containsKey('role')) {
+          return ChatSession(
+            title: '匯入的對話',
+            messages: [Message.fromJson(decoded)],
+          );
+        }
+        // Fallback: try to parse whatever Map this is
+        try {
+          return ChatSession.fromJson(decoded);
+        } catch (e) {
+          throw Exception('格式錯誤：無法識別該 JSON 物件');
+        }
+      }
+
+      // Format 2: Bare array of message objects
+      if (decoded is List) {
+        final messages = <Message>[];
+        for (var item in decoded) {
+          try {
+            if (item is Map<String, dynamic>) {
+              messages.add(Message.fromJson(item));
+            }
+          } catch (e) {
+            print('Skipping malformed message in array import: $e');
+          }
+        }
+        if (messages.isNotEmpty) {
+          final session = ChatSession(
+            title: '匯入的對話',
+            messages: messages,
+          );
+          session.autoTitle();
+          return session;
+        } else {
+          throw Exception('格式錯誤：JSON 陣列中找不到有效的對話內容');
+        }
+      }
+
+      throw Exception('格式錯誤：無法識別這是不含對話的結構 (${decoded.runtimeType})');
     } catch (e) {
-      return null;
+      if (e is Exception && e.toString().startsWith('Exception:')) {
+        rethrow;
+      }
+      throw Exception('未知的匯入錯誤: $e');
     }
   }
+
+  /// Helper to cleanly parse plain text transcripts if JSON parsing fails entirely
+  List<Message> _parsePlainTextTranscript(String text) {
+    final messages = <Message>[];
+    
+    // Pattern to match: [Name] (Optional Date)
+    // Matches: [User] (2026-02-20 17:09:13.014873)
+    final pattern = RegExp(r'^\[(.*?)\](?:\s*\((.*?)\))?', multiLine: true);
+    final matches = pattern.allMatches(text).toList();
+    
+    if (matches.isEmpty) return [];
+    
+    for (int i = 0; i < matches.length; i++) {
+      final match = matches[i];
+      final name = match.group(1) ?? '';
+      final dateStr = match.group(2);
+      
+      final isUser = name.toLowerCase() == 'user' || name.toLowerCase() == 'you';
+      
+      final startContent = match.end;
+      final endContent = (i + 1 < matches.length) ? matches[i + 1].start : text.length;
+      
+      final content = text.substring(startContent, endContent).trim();
+      
+      if (content.isEmpty) continue;
+
+      DateTime? timestamp;
+      if (dateStr != null && dateStr.isNotEmpty) {
+        try { 
+          // Replace common inconsistencies just in case
+          timestamp = DateTime.parse(dateStr.replaceAll('/', '-')); 
+        } catch (_) {}
+      }
+      
+      messages.add(Message(
+        id: DateTime.now().millisecondsSinceEpoch.toString() + i.toString(),
+        content: content,
+        isUser: isUser,
+        timestamp: timestamp ?? DateTime.now(),
+      ));
+    }
+    
+    return messages;
+  }
+
   // --- Memory Methods ---
 
-  List<Memory> loadAllMemories() {
+  List<Memory> loadAllMemories({String? characterId}) {
     final box = Hive.box<String>('memories');
-    return box.values.map((e) {
+    var list = box.values.map((e) {
       final map = Map<String, dynamic>.from(jsonDecode(e));
       return Memory.fromJson(map);
     }).toList();
+    
+    if (characterId != null) {
+      list = list.where((m) => m.characterId == characterId).toList();
+    }
+    
+    return list;
   }
 
   Future<void> saveMemory(Memory memory) async {
@@ -405,6 +568,21 @@ class StorageService {
 
   Future<void> deleteCharacter(String id) async {
     await _charactersBox.delete(id);
+
+    // Convert associated sessions back to no character
+    for (final key in _sessionsBox.keys) {
+      final jsonStr = _sessionsBox.get(key);
+      if (jsonStr != null) {
+        try {
+          final session = ChatSession.fromJson(jsonDecode(jsonStr));
+          if (session.characterId == id) {
+            session.characterId = null;
+            await saveSession(session);
+          }
+        } catch (_) {}
+      }
+    }
+
     // If active character was deleted, clear it
     if (getActiveCharacterId() == id) {
       await setActiveCharacter(null);
@@ -460,5 +638,107 @@ class StorageService {
 
   Future<void> saveAuthorsNoteEnabled(bool enabled) async {
     await _settingsBox.put('authors_note_enabled', enabled.toString());
+  }
+
+  // ═══════════════════════════════════════════
+  // UI Preferences
+  // ═══════════════════════════════════════════
+  bool getShowChatNameInHeader() {
+    return _settingsBox.get('show_chat_name_in_header', defaultValue: 'true') == 'true';
+  }
+
+  Future<void> saveShowChatNameInHeader(bool show) async {
+    await _settingsBox.put('show_chat_name_in_header', show.toString());
+  }
+
+  bool getShowSenderNameInBubble() {
+    return _settingsBox.get('show_sender_name_in_bubble', defaultValue: 'true') == 'true';
+  }
+
+  Future<void> saveShowSenderNameInBubble(bool show) async {
+    await _settingsBox.put('show_sender_name_in_bubble', show.toString());
+  }
+
+  bool getShowQuickReplies() {
+    return _settingsBox.get('show_quick_replies', defaultValue: 'true') == 'true';
+  }
+
+  Future<void> saveShowQuickReplies(bool show) async {
+    await _settingsBox.put('show_quick_replies', show.toString());
+  }
+
+  // ═══════════════════════════════════════════
+  // Prompt Presets
+  // ═══════════════════════════════════════════
+  List<PromptPreset> loadAllPromptPresets() {
+    final presets = _presetsBox.values
+        .map((e) => PromptPreset.fromJson(e))
+        .toList();
+    if (presets.isEmpty) {
+      final defaultPreset = PromptPreset.defaultPreset();
+      savePromptPreset(defaultPreset);
+      saveActivePromptPresetId(defaultPreset.id);
+      presets.add(defaultPreset);
+    }
+    return presets;
+  }
+
+  PromptPreset? getPromptPreset(String id) {
+    if (!_presetsBox.containsKey(id)) return null;
+    return PromptPreset.fromJson(_presetsBox.get(id)!);
+  }
+
+  Future<void> savePromptPreset(PromptPreset preset) async {
+    await _presetsBox.put(preset.id, preset.toJson());
+  }
+
+  Future<void> deletePromptPreset(String id) async {
+    await _presetsBox.delete(id);
+    if (getActivePromptPresetId() == id) {
+      await _settingsBox.delete('active_prompt_preset_id');
+    }
+  }
+
+  String? getActivePromptPresetId() {
+    return _settingsBox.get('active_prompt_preset_id');
+  }
+
+  Future<void> saveActivePromptPresetId(String id) async {
+    await _settingsBox.put('active_prompt_preset_id', id);
+  }
+
+  PromptPreset getActivePromptPreset() {
+    final id = getActivePromptPresetId();
+    if (id != null) {
+      final preset = getPromptPreset(id);
+      if (preset != null) return preset;
+    }
+    // Fallback to default
+    return loadAllPromptPresets().firstWhere(
+      (p) => p.id == 'default',
+      orElse: () => PromptPreset.defaultPreset(),
+    );
+  }
+
+  // ═══════════════════════════════════════════
+  // World Book (Lorebook)
+  // ═══════════════════════════════════════════
+  List<WorldBookEntry> loadAllWorldBookEntries() {
+    return _worldBookBox.values
+        .map((e) => WorldBookEntry.fromJson(e))
+        .toList();
+  }
+
+  WorldBookEntry? getWorldBookEntry(String id) {
+    if (!_worldBookBox.containsKey(id)) return null;
+    return WorldBookEntry.fromJson(_worldBookBox.get(id)!);
+  }
+
+  Future<void> saveWorldBookEntry(WorldBookEntry entry) async {
+    await _worldBookBox.put(entry.id, entry.toJson());
+  }
+
+  Future<void> deleteWorldBookEntry(String id) async {
+    await _worldBookBox.delete(id);
   }
 }
